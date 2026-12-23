@@ -49,6 +49,35 @@ function addToCache(key: string, data: Float32Array, sampleRate: number, channel
     cacheBytes += dataBytes;
 }
 
+// Miles accepts MPEG Layer III inside RIFF/WAVE for both effects and music.
+// The browser's audio/mpeg decoder needs just the data chunk. Keep the WAV
+// metadata (including fact duration) for the guest's PCM byte clock.
+function prepareMp3(ctx: MSSContext, voice: MSSSample | MSSStream, data: Uint8Array, force = false): boolean {
+    let info;
+    if (data[0] === 0x52 /* RIFF or RF64 */) {
+        const wav = probeAudio(new BufferSource(data));
+        if (wav?.format === "wav" && wav.formatTag === 0x55 && wav.dataEnd > wav.dataStart) {
+            const payload = data.subarray(wav.dataStart, wav.dataEnd);
+            if (!isMp3(payload)) return false;
+            voice.fileData = payload;
+            info = wav.durationMs ? wav : inspectEncodedAudio(payload, "mp3");
+        }
+    }
+    if (!info) {
+        if (!force && !isMp3(data)) return false;
+        info = inspectEncodedAudio(data, "mp3");
+    }
+    voice.fileFormat = "mp3";
+    voice.decodedData = null;
+    voice.sampleRate = info.sampleRate ?? 44100;
+    voice.channels = info.channels ?? 2;
+    voice.bitsPerSample = 16;
+    voice.blockAlign = voice.channels * 2;
+    voice.encodedDurationMs = info.durationMs;
+    applyEncodedPcmLength(ctx, voice);
+    return true;
+}
+
 /**
  * Decode audio file from memory (WAV or MP3).
  * @param formatHint Optional filename/extension hint (e.g. ".mp3", "frontend.mp3") from file_suffix arg.
@@ -68,17 +97,7 @@ export function decodeAudioFile(ctx: MSSContext, sample: MSSSample, formatHint?:
     const forceMp3 = hintLower.endsWith('.mp3') || hintLower === 'mp3';
     const forceOgg = hintLower.endsWith('.ogg') || hintLower === 'ogg';
 
-    if (forceMp3 || isMp3(sample.fileData)) {
-        const info = inspectEncodedAudio(sample.fileData, "mp3");
-        sample.fileFormat = "mp3";
-        sample.decodedData = null;
-        sample.sampleRate = info.sampleRate ?? 44100;
-        sample.channels = info.channels ?? 2;
-        sample.bitsPerSample = 16;
-        sample.blockAlign = sample.channels * 2;
-        sample.encodedDurationMs = info.durationMs;
-        applyEncodedPcmLength(ctx, sample);
-
+    if (prepareMp3(ctx, sample, sample.fileData, forceMp3)) {
         Logger.verbose(LogCategory.SYSTEM, "MSS32: Detected MP3 file, deferring decode to main thread");
         if (sample.pendingStart) {
             playSample(ctx, sample);
@@ -159,16 +178,7 @@ export function decodeStreamFile(ctx: MSSContext, stream: MSSStream): boolean {
     stream.pcmBytes = undefined;
     stream.encodedDurationMs = undefined;
 
-    if (isMp3(stream.fileData)) {
-        const info = inspectEncodedAudio(stream.fileData, "mp3");
-        stream.fileFormat = "mp3";
-        stream.decodedData = null;
-        stream.sampleRate = info.sampleRate ?? 44100;
-        stream.channels = info.channels ?? 2;
-        stream.bitsPerSample = 16;
-        stream.blockAlign = stream.channels * 2;
-        stream.encodedDurationMs = info.durationMs;
-        applyEncodedPcmLength(ctx, stream);
+    if (prepareMp3(ctx, stream, stream.fileData)) {
         Logger.log(LogCategory.SYSTEM, `MSS32: Stream loaded as MP3: "${stream.filename}"`);
         if (stream.pendingStart) {
             playStream(ctx, stream);
