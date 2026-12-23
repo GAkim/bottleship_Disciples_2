@@ -1,5 +1,15 @@
 # BottleShip
 
+> **Disciples II stability fork**
+>
+> This fork of [BottleShip](https://github.com/jenissimo/bottleship) focuses on
+> making *Disciples II* more stable in the browser, especially *Dark Prophecy*
+> and *Gallean's Return*. Priorities include reliable save loading, uninterrupted
+> music and sound effects, and correct rendering of leader portraits.
+>
+> To try these fixes, [run the fork locally](#run-locally) with your own game
+> files. The **Play online** link below points to the upstream project.
+
 **Run classic Windows games in your browser.**
 
 BottleShip runs real x86 Windows games in the browser — no OS image, no plugins, no
@@ -72,7 +82,7 @@ Requirements: [Bun](https://bun.sh/), and a browser with WebGPU (Chrome / Edge 1
 SharedArrayBuffer.
 
 ```bash
-git clone https://github.com/jenissimo/bottleship
+git clone --branch disciples-2-working https://github.com/GAkim/bottleship_Disciples_2.git bottleship
 cd bottleship
 bun install
 bun run dev
