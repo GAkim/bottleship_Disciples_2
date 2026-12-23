@@ -1518,8 +1518,9 @@ export class BinkW32 implements IModule {
                 if (L.widthAlt !== null) this.writeU32(m, guestPtr + L.widthAlt, info.width);
                 if (L.heightAlt !== null) this.writeU32(m, guestPtr + L.heightAlt, info.height);
                 this.writeU32(m, guestPtr + L.frames, info.frameCount);
-                this.writeU32(m, guestPtr + L.frameNum, info.currentFrame);
-                if (L.lastFrameNum !== null) this.writeU32(m, guestPtr + L.lastFrameNum, info.currentFrame);
+                // HBINK numbers the frame to decode from 1, before the first DoFrame.
+                this.writeU32(m, guestPtr + L.frameNum, 1);
+                if (L.lastFrameNum !== null) this.writeU32(m, guestPtr + L.lastFrameNum, 0);
                 this.writeU32(m, guestPtr + L.frameRate, Math.round(info.fps));
                 this.writeU32(m, guestPtr + L.frameRateDiv, 1);
                 this.writeU32(m, guestPtr + L.size, bytes.length);
@@ -1956,14 +1957,11 @@ export class BinkW32 implements IModule {
                 return 0;
             }
             videoEngine.nextFrame(s.engineHandle);
-            /* Update FrameNum / LastFrameNum in guest struct */
-            const info = videoEngine.getInfo(s.engineHandle);
-            if (info) {
-                const m = this.getMemory();
-                this.writeU32(m, bink + this.layout.frameNum, info.currentFrame);
-                if (this.layout.lastFrameNum !== null) {
-                    this.writeU32(m, bink + this.layout.lastFrameNum, prevFrame);
-                }
+            // The decoder counts completed frames. Publishing that count here repeats
+            // frame 1 forever for callers that only decode when FrameNum changes.
+            this.writeU32(m0, bink + this.layout.frameNum, prevFrame + 1);
+            if (this.layout.lastFrameNum !== null) {
+                this.writeU32(m0, bink + this.layout.lastFrameNum, prevFrame);
             }
             return 0;
         };
