@@ -3,6 +3,7 @@ import { Logger, LogCategory } from "../../core/logger";
 import { MemoryGuard } from "../../core/memory/mem-guard";
 import { isValidAddress } from "../../core/memory/address-guard";
 import { MSSContext, SMP_DONE, SMP_FREE, SMP_PLAYING, SMP_PLAYINGBUTRELEASED, SMP_STOPPED } from "./context";
+import { cancelEndCallbacks } from "./callbacks";
 import { MSSSample } from "./types";
 import {
     ensureDriverHandle, getBytesPerSecond, getMemory, makeView,
@@ -169,6 +170,7 @@ export function createSampleExports(ctx: MSSContext): Record<string, ThunkImplem
             // Mark slot as free — real MSS32 just sets SMP_FREE, doesn't full-zero
             // +0x00 is type tag, NOT status — don't touch it
             const view = new DataView(mem.buffer, mem.byteOffset, mem.byteLength);
+            cancelEndCallbacks(ctx, handle);
             view.setUint32(handle + 0x08, SMP_FREE, true);   // real MSS32 free marker
             view.setInt32(handle + 0x110, -1, true);
         }
@@ -213,6 +215,7 @@ export function createSampleExports(ctx: MSSContext): Record<string, ThunkImplem
         // Full guest struct reinitialization (matching real MSS32)
         const dig = ctx.digitalDriverHandle;
         const view = new DataView(mem.buffer, mem.byteOffset, mem.byteLength);
+        cancelEndCallbacks(ctx, handle);
         initSampleStruct(view, handle, dig);
 
         Logger.log(LogCategory.SYSTEM, `MSS32: _AIL_init_sample@4: 0x${handle.toString(16)} (reset)`);
@@ -921,7 +924,14 @@ export function createSampleExports(ctx: MSSContext): Record<string, ThunkImplem
         if (!MemoryGuard.isValidRange(mem, sample + 0x4C, 4)) return 0;
         const view = new DataView(mem.buffer, mem.byteOffset, mem.byteLength);
         const previous = view.getUint32(sample + 0x4C, true);
-        view.setUint32(sample + 0x4C, callback, true);
+        if (previous !== callback) {
+            cancelEndCallbacks(ctx, sample);
+            view.setUint32(sample + 0x4C, callback, true);
+            const system = System.getInstance();
+            if (callback && callback !== 0xFFFFFFFF && system.process === ctx.process) {
+                system.scheduler?.ensureTimerPumpThread();
+            }
+        }
         return previous === 0xFFFFFFFF ? 0 : previous;
     };
 

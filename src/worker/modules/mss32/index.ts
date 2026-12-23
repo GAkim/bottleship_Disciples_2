@@ -328,7 +328,7 @@ export class MSS32 implements IModule {
         }
         ctx.timers.clear();
         ctx.pendingTimerCallbacks.length = 0;
-        ctx.pendingEOSCallbacks.length = 0;
+        ctx.streamCallbacks.clear();
         ctx.insideAilServe = false;
         resetMssRingBuffers();
         ctx.samples.clear();

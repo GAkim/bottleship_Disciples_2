@@ -8,6 +8,7 @@ import { BufferSource } from "@bottleship/formats/unpack/source";
 import { probeAudio, sniffAudioContainer } from "@bottleship/formats/audio";
 import { MSSContext, SMP_DONE, SMP_FREE, SMP_PLAYING } from "./context";
 import { MSSSample, MSSStream } from "./types";
+import { cancelEndCallbacks, postEndCallback } from "./callbacks";
 
 // ==================== Memory helpers ====================
 
@@ -558,6 +559,7 @@ export const HEARTBEAT_MS = 20;
 /** Stop the heartbeat timer; call on shutdown/close_driver to avoid writing to stale memory.
  *  updateInterval now holds a scheduler timer-wheel id (not a setInterval handle). */
 export function stopHeartbeat(ctx: MSSContext): void {
+    cancelEndCallbacks(ctx);
     if (ctx.updateInterval) {
         System.getInstance().scheduler?.timerWheel.cancel(ctx.updateInterval);
         ctx.updateInterval = null;
@@ -676,7 +678,7 @@ export function setStreamStatus(ctx: MSSContext, stream: MSSStream, status: numb
     const previous = view.getUint32(stream.handle + 0x00, true);
     if (status === SMP_DONE && previous === SMP_PLAYING && !stream.source) {
         const callback = ctx.streamCallbacks.get(stream.handle) ?? 0;
-        if (callback) ctx.pendingStreamCallbacks.push({ callback, handle: stream.handle });
+        if (callback) postEndCallback(ctx, stream.handle, callback, ctx.pendingStreamCallbacks);
     }
     view.setUint32(stream.handle + 0x00, status, true);
 }

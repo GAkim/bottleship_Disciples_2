@@ -184,7 +184,7 @@ describe("mss32 participant", () => {
     test("a populated context comes back byte for byte in a fresh context", async () => {
         const first = captureMssSavestate(populated());
         const fresh = context(populated().memory);
-        fresh.pendingEOSCallbacks.push({ callback: 1, handle: 2, user: 3 });
+        fresh.pendingEOSCallbacks.push({ callback: 1, handle: 2 });
         fresh.insideAilServe = true;
         await restoreMssSavestate(fresh, throughCodec(first));
         expect(bytes(captureMssSavestate(fresh))).toBe(bytes(first));
@@ -448,7 +448,7 @@ describe("mss32 participant", () => {
         };
         expect(refusal(() => {})).toBe("");
         expect(refusal(c => { c.insideAilServe = true; })).toBe("mss32: AIL_serve is running; try saving again");
-        expect(refusal(c => { c.pendingEOSCallbacks.push({ callback: 1, handle: 2, user: 3 }); c.pendingTimerCallbacks.push({ callback: 1, user: 2 }); }))
+        expect(refusal(c => { c.pendingEOSCallbacks.push({ callback: 1, handle: 2 }); c.pendingTimerCallbacks.push({ callback: 1, user: 2 }); }))
             .toBe("mss32: 2 Miles callback(s) are queued for AIL_serve; try saving again");
         expect(refusal(c => { c.fileHandles.set(0x50000000, { kind: "file", path: "C:\\data\\sfx.raw", position: 0, access: 0, source: "rom" }); }))
             .toBe("mss32: 1 file(s) open through AIL_file_open are not part of a v1 savestate: C:\\data\\sfx.raw");

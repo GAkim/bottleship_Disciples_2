@@ -31,6 +31,7 @@ import { Logger, LogCategory } from "../../core/logger";
 import { MemoryGuard } from "../../core/memory/mem-guard";
 import { System } from "../../core/system";
 import type { VfsFileHandle } from "../../runtime/filesystem/vfs";
+import { postEndCallback } from "./callbacks";
 import { MSSContext } from "./context";
 import { MSSStream, MSSStreamSource } from "./types";
 import { getMemory, isMp3, isOgg, makeView, refreshStreamLenDone } from "./helpers";
@@ -659,12 +660,11 @@ function* rollOver(ctx: MSSContext, stream: MSSStream): Generator<GuestCall, boo
     return restartOrExhaust(stream, src);
 }
 
-/** rollOver for a VFS-backed stream: no chain to yield on, so the app's stream
- *  callback goes on the queue AIL_serve drains, exactly like an EOS callback. */
+/** A VFS-backed stream has no guest call chain to yield on. */
 function rollOverVfs(ctx: MSSContext, stream: MSSStream): boolean {
     const src = stream.source!;
     const callback = takeEndCallback(ctx, stream);
-    if (callback) ctx.pendingStreamCallbacks.push({ callback, handle: stream.handle });
+    if (callback) postEndCallback(ctx, stream.handle, callback, ctx.pendingStreamCallbacks);
     return restartOrExhaust(stream, src);
 }
 

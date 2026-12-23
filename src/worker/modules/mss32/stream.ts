@@ -15,6 +15,7 @@ import {
     playStream, updateStreamPlayback, stopRingBuffer, resumeRingBuffer,
     incrementalStreamPosition, releaseStreamRing, seekRingBuffer,
 } from "./playback-engine";
+import { clearStreamCallback } from "./callbacks";
 import { decodeStreamFile } from "./audio-decode";
 import { GuestCallChain, hasAppFileCallbacks, readWholeFileViaApp, runGuestCallChain } from "./app-file-io";
 import {
@@ -179,6 +180,7 @@ export function createStreamExports(ctx: MSSContext): Record<string, ThunkImplem
             return 0;
         }
 
+        clearStreamCallback(ctx, streamHandle);
         if (stream.isPlaying) {
             if (!stopRingBuffer(stream.id)) {
                 self.postMessage({ type: "audio_stop", payload: { id: stream.id } });
@@ -193,7 +195,6 @@ export function createStreamExports(ctx: MSSContext): Record<string, ThunkImplem
             ctx.process.memory.free(streamHandle);
             ctx.streamsById.delete(stream.id);
             ctx.streams.delete(streamHandle);
-            ctx.streamCallbacks.delete(streamHandle);
             ctx.streamUserData.delete(streamHandle);
             Logger.log(LogCategory.SYSTEM, `MSS32: _AIL_close_stream@4: Stream closed (id=${stream.id})`);
         };
@@ -534,15 +535,19 @@ export function createStreamExports(ctx: MSSContext): Record<string, ThunkImplem
     };
 
     // _AIL_register_stream_callback@8(stream, callback) -> previous callback.
-    // Miles calls it when an incrementally fed stream reaches the end of its source
-    // (see stream-engine's rollOver); a whole-file stream never reaches one.
+    // Prepare the guest callback thread while inside the registering thunk.
     exports["_AIL_register_stream_callback@8"] = (ctxThunk, mem, args) => {
         const streamHandle = args[0];
         const callback = args[1] >>> 0;
         if (!ctx.streams.has(streamHandle)) return 0;
         const previous = ctx.streamCallbacks.get(streamHandle) ?? 0;
-        if (callback) ctx.streamCallbacks.set(streamHandle, callback);
-        else ctx.streamCallbacks.delete(streamHandle);
+        if (previous === callback) return previous;
+        clearStreamCallback(ctx, streamHandle);
+        if (callback) {
+            ctx.streamCallbacks.set(streamHandle, callback);
+            const system = System.getInstance();
+            if (system.process === ctx.process) system.scheduler?.ensureTimerPumpThread();
+        }
         Logger.log(LogCategory.SYSTEM,
             `MSS32: _AIL_register_stream_callback@8 stream=0x${streamHandle.toString(16)} cb=0x${callback.toString(16)}`);
         return previous;
@@ -711,7 +716,7 @@ function discardStream(ctx: MSSContext, stream: MSSStream, why = "could not be r
     ctx.process.memory.free(stream.handle);
     ctx.streamsById.delete(stream.id);
     ctx.streams.delete(stream.handle);
-    ctx.streamCallbacks.delete(stream.handle);
+    clearStreamCallback(ctx, stream.handle);
     ctx.streamUserData.delete(stream.handle);
 }
 

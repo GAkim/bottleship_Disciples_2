@@ -88,9 +88,8 @@ export interface MSSContext {
     /** Queue of pending timer callbacks - processed during _AIL_serve to avoid corrupting CPU state */
     pendingTimerCallbacks: Array<{ callback: number; user: number; handle?: number }>;
     /** Queue of pending EOS callbacks - processed during _AIL_serve to avoid corrupting CPU state */
-    pendingEOSCallbacks: Array<{ callback: number; handle: number; user: number }>;
-    /** Stream callbacks (AIL_register_stream_callback) an incremental stream hit the end
-     *  of source on. One arg, HSTREAM — drained in _AIL_serve like the EOS queue. */
+    pendingEOSCallbacks: Array<{ callback: number; handle: number }>;
+    /** Stream-end notifications awaiting AIL_serve when the timer thread is unavailable. */
     pendingStreamCallbacks: Array<{ callback: number; handle: number }>;
     /** Flag to track if we're inside _AIL_serve (safe to invoke callbacks) */
     insideAilServe: boolean;

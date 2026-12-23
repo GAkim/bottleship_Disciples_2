@@ -1,40 +1,50 @@
 import { Logger, LogCategory } from "../../core/logger";
 import { MSSContext } from "./context";
 import { MSSSample } from "./types";
-import { getMemory, makeView } from "./helpers";
+import { System } from "../../core/system";
 
-/** Invoke EOS_callback (0x4C) with [sample_handle, user_data]; stdcall 8 bytes. */
+type PendingEnd = { callback: number; handle: number };
+
+// The pump is shared with timers and thread-pool work. Use the return hook's
+// identity to withdraw only Miles completions, even after guest memory is freed.
+function onEndCallbackReturn(): void {}
+
+/** Both AILSAMPLECB and AILSTREAMCB take one stdcall argument, the handle.
+ * Some callers rely on background delivery without calling AIL_serve.
+ * Use the same guest thread as Miles timers, with AIL_serve as a fallback. */
+export function postEndCallback(ctx: MSSContext, handle: number, callback: number, fallback: PendingEnd[]): void {
+    const system = System.getInstance();
+    if (system.process === ctx.process) {
+        if (system.isExiting) return;
+        if (system.scheduler?.postTimerCallback(callback, [handle], onEndCallbackReturn)) return;
+    }
+    fallback.push({ callback, handle });
+}
+
+/** Drop completions for one reused handle, or for the whole driver on shutdown. */
+export function cancelEndCallbacks(ctx: MSSContext, handle?: number): void {
+    const system = System.getInstance();
+    if (system.process === ctx.process) {
+        system.scheduler?.cancelTimerCallbacks(cb =>
+            cb.onReturn === onEndCallbackReturn && (handle === undefined || cb.args?.[0] === handle));
+    }
+    for (const queue of [ctx.pendingEOSCallbacks, ctx.pendingStreamCallbacks]) {
+        for (let i = queue.length - 1; i >= 0; i--) {
+            if (handle === undefined || queue[i].handle === handle) queue.splice(i, 1);
+        }
+    }
+}
+
+export function clearStreamCallback(ctx: MSSContext, handle: number): void {
+    if (ctx.streamCallbacks.delete(handle)) cancelEndCallbacks(ctx, handle);
+}
+
 export function invokeEOSCallback(ctx: MSSContext, sample: MSSSample): void {
-    const mem = getMemory(ctx);
-    const view = makeView(mem);
-    const eos = view.getUint32(sample.handle + 0x4C, true);
-    // 0 = no callback, 0xFFFFFFFF = sentinel "none" (real MSS32 init value)
-    if (!eos || eos === 0xFFFFFFFF) return;
-    const userData = view.getUint32(sample.handle + 0x40, true);
-
-    if (!ctx.insideAilServe) {
-        ctx.pendingEOSCallbacks.push({ callback: eos, handle: sample.handle, user: userData });
-        Logger.verbose(LogCategory.SYSTEM,
-            `MSS32: Queued EOS_callback for sample 0x${sample.handle.toString(16)} (queue size: ${ctx.pendingEOSCallbacks.length})`);
-        return;
-    }
-
-    const cm = ctx.process?.dispatcher?.callbackManager;
-    if (!cm) return;
-
-    const dispatcher = ctx.process?.dispatcher;
-    if (dispatcher?.hasActiveAsyncThunks()) {
-        ctx.pendingEOSCallbacks.push({ callback: eos, handle: sample.handle, user: userData });
-        Logger.verbose(LogCategory.SYSTEM,
-            `MSS32: Queued EOS_callback for sample 0x${sample.handle.toString(16)} - async thunk pending`);
-        return;
-    }
-
-    try {
-        cm.invokeCallback(eos, [sample.handle, userData], 0);
-    } catch (e) {
-        Logger.warn(LogCategory.SYSTEM, `MSS32: EOS_callback invoke failed: ${e}`);
-    }
+    const mem = ctx.process.getCurrentMemory();
+    const view = new DataView(mem.buffer, mem.byteOffset, mem.byteLength);
+    const callback = view.getUint32(sample.handle + 0x4C, true);
+    if (!callback || callback === 0xFFFFFFFF) return;
+    postEndCallback(ctx, sample.handle, callback, ctx.pendingEOSCallbacks);
 }
 
 /**
@@ -100,7 +110,7 @@ export function processPendingEOSCallbacks(ctx: MSSContext): boolean {
     if (!pending) return false;
 
     try {
-        cm.invokeCallback(pending.callback, [pending.handle, pending.user], 0);
+        cm.invokeCallback(pending.callback, [pending.handle], 0);
         Logger.verbose(LogCategory.SYSTEM,
             `MSS32: Processed EOS callback 0x${pending.callback.toString(16)} (${ctx.pendingEOSCallbacks.length} remaining)`);
         return true;

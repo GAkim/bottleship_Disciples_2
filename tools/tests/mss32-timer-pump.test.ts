@@ -1,7 +1,13 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { System } from "../../src/worker/core/system";
 import { createTimerExports } from "../../src/worker/modules/mss32/timer";
-import type { MSSContext } from "../../src/worker/modules/mss32/context";
+import { createMSSContext, SMP_DONE, SMP_PLAYING, type MSSContext } from "../../src/worker/modules/mss32/context";
+import { invokeEOSCallback } from "../../src/worker/modules/mss32/callbacks";
+import { createCoreExports } from "../../src/worker/modules/mss32/core";
+import { setStreamStatus } from "../../src/worker/modules/mss32/helpers";
+import { createSampleExports } from "../../src/worker/modules/mss32/sample";
+import { createStreamExports } from "../../src/worker/modules/mss32/stream";
+import type { MSSSample, MSSStream } from "../../src/worker/modules/mss32/types";
 import { clearTimerHandler, getTimerHandler } from "../../src/worker/core/scheduler/timer-wheel";
 import { TimerKind } from "../../src/worker/core/scheduler/types";
 
@@ -44,6 +50,72 @@ function rig(pump = true) {
     call("_AIL_set_timer_frequency@8", h, 100);
     return { ctx, call, tick, drain, h, lose: () => { queue = []; } };
 }
+
+function endCallbacks(pump = true) {
+    const { drain } = rig(pump);
+    const mem = new Uint8Array(0x4000);
+    const invoked: number[][] = [];
+    const ctx = createMSSContext({
+        getCurrentMemory: () => mem,
+        memory: { free: () => {} },
+        dispatcher: { callbackManager: { invokeCallback: (_cb: number, args: number[]) => invoked.push(args) } },
+    } as never);
+    system.process = ctx.process;
+    const sample = { id: 1, handle: 0x1000 } as MSSSample;
+    const stream = { id: 65537, handle: 0x2000 } as MSSStream;
+    ctx.samples.set(sample.handle, sample);
+    ctx.streams.set(stream.handle, stream);
+    const api = { ...createCoreExports(ctx), ...createSampleExports(ctx), ...createStreamExports(ctx) };
+    const call = (name: string, ...args: number[]) => api[name]!({} as never, mem, args);
+    call("_AIL_register_EOS_callback@8", sample.handle, CB);
+    call("_AIL_register_stream_callback@8", stream.handle, CB + 4);
+    const finish = () => {
+        invokeEOSCallback(ctx, sample);
+        setStreamStatus(ctx, stream, SMP_PLAYING);
+        setStreamStatus(ctx, stream, SMP_DONE);
+        setStreamStatus(ctx, stream, SMP_DONE);
+    };
+    return { ctx, drain, invoked, call, finish, sample, stream };
+}
+
+describe("Miles audio completion", () => {
+    test("music and effects finish once with one argument even without AIL_serve", () => {
+        const r = endCallbacks();
+        r.finish();
+        expect(r.drain()).toMatchObject([
+            { callbackAddr: CB, args: [r.sample.handle] },
+            { callbackAddr: CB + 4, args: [r.stream.handle] },
+        ]);
+        expect(r.ctx.pendingStreamCallbacks).toHaveLength(0);
+        expect(r.ctx.pendingEOSCallbacks).toHaveLength(0);
+    });
+
+    test("reused samples and closed streams withdraw pending notifications", () => {
+        const r = endCallbacks();
+        r.finish();
+        r.call("_AIL_init_sample@4", r.sample.handle);
+        r.call("_AIL_close_stream@4", r.stream.handle);
+        expect(r.drain()).toHaveLength(0);
+    });
+
+    test("shutdown cancels completions without cancelling unrelated posts with the same arguments", () => {
+        const r = endCallbacks();
+        r.finish();
+        system.scheduler.postTimerCallback(CB, [r.sample.handle]);
+        r.call("_AIL_shutdown@0");
+        expect(r.drain()).toMatchObject([{ callbackAddr: CB, args: [r.sample.handle] }]);
+    });
+
+    test("the fallback invokes one handler per AIL_serve and cancels replaced handlers", () => {
+        const r = endCallbacks(false);
+        r.finish();
+        expect(r.call("_AIL_serve@0")).toMatchObject({ suspendedForCallback: true });
+        expect(r.invoked).toEqual([[r.sample.handle]]);
+        expect(r.ctx.pendingStreamCallbacks).toHaveLength(1);
+        r.call("_AIL_register_stream_callback@8", r.stream.handle, CB + 8);
+        expect(r.ctx.pendingStreamCallbacks).toHaveLength(0);
+    });
+});
 
 describe("MSS32 AIL timer on the timer pump", () => {
     test("posts with the user arg and coalesces ticks until the callback returns", () => {

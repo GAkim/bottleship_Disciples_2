@@ -146,12 +146,8 @@ export function createCoreExports(ctx: MSSContext): Record<string, ThunkImplemen
             pumpVfsStreams(ctx);
             updateEmulatorState(ctx);
 
-            const timerInvoked = processPendingTimerCallbacks(ctx);
-            const eosInvoked = processPendingEOSCallbacks(ctx);
-            const streamInvoked = processPendingStreamCallbacks(ctx);
-
-            if (timerInvoked || eosInvoked || streamInvoked) {
-                Logger.verbose(LogCategory.SYSTEM, `MSS32: Suspending _AIL_serve for callback (invoked: timer=${timerInvoked}, eos=${eosInvoked}, stream=${streamInvoked})`);
+            // Only one callback can own the suspended AIL_serve return frame.
+            if (processPendingTimerCallbacks(ctx) || processPendingEOSCallbacks(ctx) || processPendingStreamCallbacks(ctx)) {
                 return { value: 0, suspendedForCallback: true, stackCleanup: 0 };
             }
 
