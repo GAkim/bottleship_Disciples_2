@@ -28,7 +28,9 @@
 import { describe, expect, test } from "bun:test";
 import { convertSurfaceToRGBA } from "../../src/worker/modules/ddraw/gpu-texture-utils";
 import { copySurfaceRegionWithColorKey } from "../../src/worker/modules/ddraw/surface-helpers";
-import type { DirectDrawSurfaceState } from "../../src/worker/modules/ddraw/com-objects";
+import { DirectDrawSurfaceObject, type DirectDrawSurfaceState } from "../../src/worker/modules/ddraw/com-objects";
+import { DD_OK, DDCKEY_DESTBLT, DDCKEY_SRCBLT } from "../../src/worker/modules/ddraw/constants";
+import { createSurfaceBltFlipExports } from "../../src/worker/modules/ddraw/surface-blt-flip";
 
 const XRGB8888 = { flags: 0x40, bpp: 32, rMask: 0x00ff0000, gMask: 0x0000ff00, bMask: 0x000000ff, aMask: 0 };
 const MAGENTA_KEY = { low: 0x00ff00ff, high: 0x00ff00ff };
@@ -57,6 +59,39 @@ function surface(ptr: number, w: number, h: number): DirectDrawSurfaceState {
 function fill(mem: Uint8Array, ptr: number, w: number, h: number, value: number): void {
     new Uint32Array(mem.buffer, ptr, w * h).fill(value >>> 0);
 }
+
+describe("GetColorKey on a reused DirectDraw surface", () => {
+    for (const [name, flag] of [["source", DDCKEY_SRCBLT], ["destination", DDCKEY_DESTBLT]] as const) {
+        test(`an absent ${name} key differs from an explicit black key`, () => {
+            const mem = new Uint8Array(0x4000);
+            const ptr = 0x2000;
+            const key = new Uint32Array(mem.buffer, ptr, 2);
+            const state = surface(0x1000, 4, 4);
+            const obj = Object.create(DirectDrawSurfaceObject.prototype);
+            obj.getState = () => state;
+            const api = createSurfaceBltFlipExports({ resourceProvider: { getComObjectByAddress: () => obj } } as never);
+            const get = () => api.IDirectDrawSurface7_GetColorKey!({} as never, mem, [0x3000, flag, ptr]);
+            const set = (p: number) => api.IDirectDrawSurface7_SetColorKey!({} as never, mem, [0x3000, flag, p]);
+
+            key.fill(0xfeedface);
+            expect(get()).toBe(0x887600d7); // DDERR_NOCOLORKEY
+            expect([...key]).toEqual([0xfeedface, 0xfeedface]);
+
+            key.fill(0);
+            expect(set(ptr)).toBe(DD_OK);
+            key.fill(0xfeedface);
+            expect(get()).toBe(DD_OK);
+            expect([...key]).toEqual([0, 0]);
+
+            // Reuse a keyed surface for an opaque sprite.
+            key.fill(0xfc1f);
+            expect(set(ptr)).toBe(DD_OK);
+            expect(set(0)).toBe(DD_OK);
+            expect(get()).toBe(0x887600d7);
+            expect([...key]).toEqual([0xfc1f, 0xfc1f]);
+        });
+    }
+});
 
 describe("colour key is not baked destructively into the cached RGBA", () => {
     test("keyed texels keep their RGB and lose only alpha", () => {

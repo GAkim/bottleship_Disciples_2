@@ -33,6 +33,7 @@ import {
     D3DCLEAR_STENCIL,
     DDBLT_DEPTHFILL,
     DDCKEY_COLORSPACE,
+    DDERR_NOCOLORKEY,
     DDERR_NOCOLORKEYHW,
     DDCKEY_SRCBLT,
     DDCKEY_DESTBLT,
@@ -710,28 +711,15 @@ export function createSurfaceBltFlipExports(context: DDrawContext): Record<strin
         if (!lpColorKey || !isValidAddress(mem, lpColorKey, 8)) return E_POINTER;
 
         const state = obj.getState();
-        const view = new DataView(mem.buffer, mem.byteOffset, mem.byteLength);
+        const key = (dwFlags & DDCKEY_SRCBLT) ? state.srcColorKey
+            : (dwFlags & DDCKEY_DESTBLT) ? state.destColorKey : undefined;
+        // A successful query for key 0 tells callers to make black transparent.
+        // An unkeyed surface must leave the caller's DDCOLORKEY untouched.
+        if (!key) return DDERR_NOCOLORKEY;
 
-        if (dwFlags & DDCKEY_SRCBLT) {
-            if (state.srcColorKey) {
-                view.setUint32(lpColorKey, state.srcColorKey.low, true);
-                view.setUint32(lpColorKey + 4, state.srcColorKey.high, true);
-            } else {
-                view.setUint32(lpColorKey, 0, true);
-                view.setUint32(lpColorKey + 4, 0, true);
-            }
-        } else if (dwFlags & DDCKEY_DESTBLT) {
-            if (state.destColorKey) {
-                view.setUint32(lpColorKey, state.destColorKey.low, true);
-                view.setUint32(lpColorKey + 4, state.destColorKey.high, true);
-            } else {
-                view.setUint32(lpColorKey, 0, true);
-                view.setUint32(lpColorKey + 4, 0, true);
-            }
-        } else {
-            view.setUint32(lpColorKey, 0, true);
-            view.setUint32(lpColorKey + 4, 0, true);
-        }
+        const view = new DataView(mem.buffer, mem.byteOffset, mem.byteLength);
+        view.setUint32(lpColorKey, key.low, true);
+        view.setUint32(lpColorKey + 4, key.high, true);
         return DD_OK;
     };
 
