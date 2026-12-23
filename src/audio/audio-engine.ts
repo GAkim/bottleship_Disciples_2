@@ -383,7 +383,7 @@ export class AudioEngine {
         contextState: this.context.state
       });
       try {
-        await this.playEncodedStreaming(payload);
+        if (!await this.playEncodedStreaming(payload)) return;
         console.log("BottleShip: Audio stream started", { id: payload.id });
         if (this.onStatusChange) {
           this.onStatusChange(payload.id, "started");
@@ -790,8 +790,8 @@ export class AudioEngine {
     return container === "mp3" || container === "ogg";
   }
 
-  private async playEncodedStreaming(payload: AudioPlayEncodedPayload): Promise<void> {
-    if (!this.context) return;
+  private async playEncodedStreaming(payload: AudioPlayEncodedPayload): Promise<boolean> {
+    if (!this.context) return false;
     this.stop(payload.id);
 
     const mimeType = payload.mimeType ?? "audio/mpeg";
@@ -805,6 +805,9 @@ export class AudioEngine {
     const blob = new Blob([blobSource], { type: mimeType });
     const url = URL.createObjectURL(blob);
     const element = new Audio();
+    // Games reuse voice IDs. A replaced element can still reject play() or
+    // emit an error when cleanup clears its src. Only its own events count.
+    const isCurrent = () => this.encodedSources.get(payload.id)?.element === element;
     element.preload = "auto";
     element.src = url;
 
@@ -833,6 +836,7 @@ export class AudioEngine {
       : null;
 
     const reportPosition = () => {
+      if (!isCurrent()) return;
       const source = this.encodedSources.get(payload.id);
       // Until the start offset has been attempted, element time says nothing about where
       // playback will actually begin — reporting it would tell the caller "0" for a
@@ -864,7 +868,7 @@ export class AudioEngine {
     });
 
     element.addEventListener("ended", () => {
-      this.handleEncodedEnded(payload.id);
+      if (isCurrent()) this.handleEncodedEnded(payload.id);
     });
     element.addEventListener("timeupdate", reportPosition);
     element.addEventListener("seeking", reportPosition);
@@ -873,19 +877,21 @@ export class AudioEngine {
     // never `ended`, and element.play() does not reject for it — without these the
     // caller waits for a completion that can never arrive.
     element.addEventListener("error", () => {
+      if (!isCurrent()) return;
       const err = element.error;
       this.failEncodedSource(payload.id, err ? `media error ${err.code}: ${err.message}` : "media error");
     });
     // There is no network behind a blob: URL, so a stall with nothing buffered at all is
     // the same dead end rather than a recoverable hiccup.
     element.addEventListener("stalled", () => {
-      if (element.readyState === HTMLMediaElement.HAVE_NOTHING) {
+      if (isCurrent() && element.readyState === HTMLMediaElement.HAVE_NOTHING) {
         this.failEncodedSource(payload.id, "media stalled with no data");
       }
     });
 
     if (startTime > 0) {
       const applyStartOffset = () => {
+        if (!isCurrent()) return;
         try {
           element.currentTime = startTime;
         } catch {
@@ -913,9 +919,11 @@ export class AudioEngine {
     }
 
     try {
+      if (!isCurrent()) return false;
       await element.play();
-      // Note: onStatusChange will be called from playEncoded wrapper
+      return isCurrent();
     } catch (err) {
+      if (!isCurrent()) return false;
       const error = err instanceof Error ? err.message : String(err);
       console.error("BottleShip: Audio element play failed", { id: payload.id, error, err });
       // Cleanup on error
