@@ -1507,21 +1507,22 @@ export function createWindowExports(): Record<string, ThunkImplementation> {
         return fireCreateWindowCallbacks(ctx, windowInfo, lpParam, hInstance, hMenu, hWndParent, dwStyle, lpWindowName, lpClassName, dwExStyle, 'CreateWindowExW');
     };
 
-    // DestroyWindow - destroys the specified window
-    exports['DestroyWindow'] = (ctx, mem, args) => {
-        const hWnd = args[0];
+    const destroyWindowImpl = (
+        ctx: X86Context, mem: Uint8Array, hWnd: number,
+        caller: { stackCleanup: number; value: number },
+    ): number | ThunkResult => {
         Logger.log(LogCategory.USER32, `DestroyWindow(0x${hWnd.toString(16)})`);
 
         const windowInfo = windows.get(hWnd);
         if (!windowInfo) {
             Logger.verbose(LogCategory.USER32, `DestroyWindow: window 0x${hWnd.toString(16)} already destroyed`);
-            return 1;
+            return caller.value;
         }
         if (windowInfo.pendingDestroy) {
             // Already torn down once (e.g. parent's child-loop ran, then the guest calls
             // DestroyWindow on the same child) — its WM_DESTROY/WM_NCDESTROY are already
             // queued; don't double-post.
-            return 1;
+            return caller.value;
         }
 
         clearAnimateState(hWnd);
@@ -1572,20 +1573,15 @@ export function createWindowExports(): Record<string, ThunkImplementation> {
         }
 
         const ownerHwnd = windowInfo.parent ?? 0;
-        const stackCleanup = 4;
-        const sync = beginSyncDestroyDelivery(
-            ctx, mem, hWnd, finalizeDestroy, stackCleanup,
+        return beginSyncDestroyDelivery(
+            ctx, mem, hWnd, finalizeDestroy, caller,
             () => reactivateOwnerIfNeeded(hWnd, ownerHwnd),
             deactivation,
-        );
-        if (sync) {
-            return sync;
-        }
-
-        // Nothing was delivered to the guest — beginSyncDestroyDelivery already finalized the
-        // subtree and ran the owner reactivation. Done.
-        return 1; // TRUE
+        ) ?? caller.value;
     };
+
+    exports['DestroyWindow'] = (ctx, mem, args) =>
+        destroyWindowImpl(ctx, mem, args[0], { stackCleanup: 4, value: 1 });
 
     // Deferred-destroy finalizer: actually remove a window from the maps. Called from
     // DispatchMessageW once WM_NCDESTROY has been delivered to the window's wndProc (so
@@ -1609,7 +1605,8 @@ export function createWindowExports(): Record<string, ThunkImplementation> {
     registerWindowDestroyFinalizer(finalizeDestroy);
 
     const defWindowProc = (
-        ctx: X86Context, mem: Uint8Array, args: number[], textWidth?: 'ansi' | 'wide',
+        ctx: X86Context, mem: Uint8Array, args: number[], textWidth: 'ansi' | 'wide' = 'ansi',
+        stackCleanup = 16,
     ): number | ThunkResult => {
         const hWnd = args[0];
         const Msg = args[1];
@@ -1645,7 +1642,7 @@ export function createWindowExports(): Record<string, ThunkImplementation> {
                 const sync = trySuspendForSyncWindowMessage(
                     ctx, hWnd, WM_SIZE_GEO, sizeType,
                     makeGeometryLParam(win.width, win.height),
-                    'DefWindowProc:WM_WINDOWPOSCHANGED', 16, completeSize, frameId || undefined,
+                    'DefWindowProc:WM_WINDOWPOSCHANGED', stackCleanup, completeSize, frameId || undefined,
                     directThunkReturn,
                 );
                 return sync.suspended ? null : 0;
@@ -1657,7 +1654,7 @@ export function createWindowExports(): Record<string, ThunkImplementation> {
                 sendMove
                     ? makeGeometryLParam(win.x, win.y)
                     : makeGeometryLParam(win.width, win.height),
-                'DefWindowProc:WM_WINDOWPOSCHANGED', 16,
+                'DefWindowProc:WM_WINDOWPOSCHANGED', stackCleanup,
                 sendMove ? sendSizeMessage : completeSize,
             );
             if (sync.suspended) {
@@ -1667,7 +1664,7 @@ export function createWindowExports(): Record<string, ThunkImplementation> {
                     value: 0,
                     suspendedForCallback: true,
                     callbackId: sync.callbackId,
-                    stackCleanup: 16,
+                    stackCleanup,
                     skipStackCheck: true,
                     preserveCallbackReturnAddress: sync.reusedFrame,
                 };
@@ -1688,7 +1685,7 @@ export function createWindowExports(): Record<string, ThunkImplementation> {
             setCursorForwardInFlight.add(hWnd);
             const sync = trySuspendForSyncWindowMessage(
                 ctx, plan.forwardTo, WM_SETCURSOR, wParam, lParam,
-                'DefWindowProc:WM_SETCURSOR', 16,
+                'DefWindowProc:WM_SETCURSOR', stackCleanup,
                 (parentResult: number) => {
                     setCursorForwardInFlight.delete(hWnd);
                     return plan.onParentResult(parentResult >>> 0) >>> 0;
@@ -1702,7 +1699,7 @@ export function createWindowExports(): Record<string, ThunkImplementation> {
                 value: 0,
                 suspendedForCallback: true,
                 callbackId: sync.callbackId,
-                stackCleanup: 16,
+                stackCleanup,
                 skipStackCheck: true,
                 preserveCallbackReturnAddress: sync.reusedFrame,
             };
@@ -1724,14 +1721,14 @@ export function createWindowExports(): Record<string, ThunkImplementation> {
                     const sync = trySuspendForSyncWindowMessage(
                         ctx, notification.hwnd, notification.msg,
                         notification.wParam, notification.lParam,
-                        'DefWindowProc:control-notify', 16, () => 0,
+                        'DefWindowProc:control-notify', stackCleanup, () => 0,
                     );
                     if (sync.suspended) {
                         return {
                             value: 0,
                             suspendedForCallback: true,
                             callbackId: sync.callbackId,
-                            stackCleanup: 16,
+                            stackCleanup,
                             skipStackCheck: true,
                             preserveCallbackReturnAddress: sync.reusedFrame,
                         };
@@ -1761,7 +1758,7 @@ export function createWindowExports(): Record<string, ThunkImplementation> {
         }
 
         if (Msg === WM_PAINT_GEO) {
-            const paint = runDefaultWindowPaint(ctx, mem, hWnd, 'DefWindowProc', 16);
+            const paint = runDefaultWindowPaint(ctx, mem, hWnd, 'DefWindowProc', stackCleanup);
             return paint ?? 0;
         }
 
@@ -1773,10 +1770,9 @@ export function createWindowExports(): Record<string, ThunkImplementation> {
         }
 
         if (Msg === WM_CLOSE) {
-            // Default: DestroyWindow(hWnd) which posts WM_DESTROY
-            Logger.log(LogCategory.USER32, `DefWindowProcA: WM_CLOSE -> DestroyWindow(0x${hWnd.toString(16)})`);
-            exports['DestroyWindow']?.(ctx, mem, [hWnd]);
-            return 0;
+            // Destroy callbacks suspend this window procedure. Resuming as a
+            // one-argument DestroyWindow would leave three arguments on the stack.
+            return destroyWindowImpl(ctx, mem, hWnd, { stackCleanup, value: 0 });
         }
 
         if (Msg === WM_DESTROY) {
@@ -1814,7 +1810,7 @@ export function createWindowExports(): Record<string, ThunkImplementation> {
     exports['DefMDIChildProcA'] = exports['DefWindowProcA'];
     exports['DefMDIChildProcW'] = exports['DefWindowProcA'];
     exports['DefFrameProcA'] = (ctx, mem, args) =>
-        exports['DefWindowProcA'](ctx, mem, [args[0], args[2], args[3], args[4]]);
+        defWindowProc(ctx, mem, [args[0], args[2], args[3], args[4]], 'ansi', 20);
     exports['DefFrameProcW'] = exports['DefFrameProcA'];
 
     const showWindowImpl = (

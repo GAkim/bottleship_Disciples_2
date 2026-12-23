@@ -46,6 +46,7 @@ export interface SyncDestroySuspendResult {
  * subtree, finalizing each window after its WM_NCDESTROY. Returns a suspend result when at
  * least one guest callback was scheduled; otherwise runs `afterAll` and returns null (the
  * caller should then just return).
+ * The cleanup and return value belong to the guest API that initiated teardown.
  * `afterAll` (owner reactivation, etc.) runs once all destroy deliveries complete.
  * `sentFirst` are messages Windows sends before WM_DESTROY while the window still exists
  * (the deactivation when nothing takes over its activation — deactivateWithoutSuccessor).
@@ -55,7 +56,7 @@ export function beginSyncDestroyDelivery(
     mem: Uint8Array,
     rootHwnd: number,
     finalize: (hwnd: number) => void,
-    stackCleanup: number,
+    { stackCleanup, value }: { stackCleanup: number; value: number },
     afterAll?: () => void,
     sentFirst: ReadonlyArray<{ hwnd: number; msg: number; wParam: number; lParam: number }> = [],
 ): SyncDestroySuspendResult | null {
@@ -146,7 +147,7 @@ export function beginSyncDestroyDelivery(
             return null;
         }
         afterAll?.();
-        return 1;
+        return value;
     };
 
     // Find + invoke the first deliverable action to capture its callbackId.
@@ -176,7 +177,7 @@ export function beginSyncDestroyDelivery(
 
     system.scheduler.wakeMessageWaiters();
     return {
-        value: 1,
+        value,
         suspendedForCallback: true,
         callbackId: firstCallbackId,
         stackCleanup,
