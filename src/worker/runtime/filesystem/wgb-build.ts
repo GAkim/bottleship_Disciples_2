@@ -23,6 +23,7 @@ import { ZipArchive, BlobSource, BufferSource as ZipBufferSource, unzipToMap, ty
 import { resolveGameId, gameIdToContainerDir, manifestToWgbFilename } from "@bottleship/formats/wgb/container-id";
 import { getBottleshipRoot } from "./container-store";
 import { WgbCache } from "./wgb-cache";
+import { clearDownloadMarker } from "./wgb-cache-policy";
 import { Logger, LogCategory } from "../../core/logger";
 import { asWriteChunk } from "../../../dom-buffer";
 
@@ -819,7 +820,10 @@ export async function finalizeBundle(args: FinalizeArgs): Promise<FinalizeResult
         throw err;
     }
     const file = await handle.getFile();
-    if (args.destination !== "download") await removeStagedBundle(args.stagedPath);
+    if (args.destination !== "download") {
+        await clearDownloadMarker(dir, cacheKey);
+        await removeStagedBundle(args.stagedPath);
+    }
     report(100, "Done");
     return { destination: args.destination, gameId, suggestedFilename, file,
         ...(args.destination === "download" ? {} : { cacheKey }) };

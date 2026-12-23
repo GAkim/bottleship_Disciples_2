@@ -154,7 +154,7 @@ import {
 } from "./core/cpu/emulator-config";
 import { WgbLoader, buildRomIndex, readEntrypointBytes, type WgbManifest, type WgbWriteFileSpec } from "./runtime/filesystem/wgb-loader";
 import { WgbCache } from "./runtime/filesystem/wgb-cache";
-import { shouldPersistBundleUrl } from "./runtime/filesystem/wgb-cache-policy";
+import { isImportedBundleUrl, shouldPersistBundleUrl } from "./runtime/filesystem/wgb-cache-policy";
 import { detectSourceFormat, sniffBlobHead } from "@bottleship/repack/detect";
 import { blobRandomAccess } from "./runtime/filesystem/installer-opfs";
 import { InnoFormatError } from "@bottleship/formats/inno";
@@ -1548,9 +1548,7 @@ async function importInstallerBundle(source: BuildSource) {
   });
   const result = await finalizeBundle({ stagedPath: staged.stagedPath, manifest: staged.manifest, destination: "library",
     onProgress: (percent, label) => self.postMessage({ type: "loading_progress", phase: "packing", percent, label }) });
-  const cached = await WgbCache.openSyncSourceForUrl("/apps/byo/" + result.cacheKey);
-  if (!cached) throw new Error("Could not open imported game from browser storage");
-  return WgbLoader.fromSource(cached);
+  return WgbLoader.fromUrl("/apps/byo/" + result.cacheKey);
 }
 
 /** Pause the scheduler before replacing guest state. */
@@ -1656,6 +1654,9 @@ const loadBundleImpl = async (payload: { data?: Uint8Array; url?: string; blob?:
     let bundle = prepared;
     if (bundle) {
       // The early RAM/config probe already opened this archive and its source.
+    } else if (payload.url && isImportedBundleUrl(payload.url)) {
+      // Share the early probe's OPFS-only path. A failed import cannot be re-downloaded.
+      bundle = await WgbLoader.fromUrl(payload.url);
     } else if (payload.url) {
       // Prefer a cached bundle read SYNCHRONOUSLY off disk via a sync-access handle —
       // no 1.5GB BufferSource held in worker RAM, and the same OPFS copy a disk-blob

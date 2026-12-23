@@ -4,6 +4,7 @@ import { asWriteChunk } from "../../../dom-buffer";
 import type { SyncAccessHandleLike } from "@bottleship/formats/zip";
 
 import { WGB_CACHE_DIR as CACHE_DIR, urlToCacheKey, type WgbVersion } from "./wgb-cache-identity";
+import { isImportedBundleUrl } from "./wgb-cache-policy";
 
 /** Fallback OPFS key for a nameless Blob (a real File carries its filename → keyed by it,
  *  so a disk drop dedupes against the same game's URL cache entry). */
@@ -504,7 +505,8 @@ export class WgbCache {
      */
     static async openSyncSourceForUrl(url: string): Promise<SyncAccessHandleSource | null> {
         const key = urlToCacheKey(url);
-        if (!(await this.cacheMatchesServer(url, key))) return null;
+        // Imports exist only in OPFS. A HEAD can return the SPA's size and evict the import.
+        if (!isImportedBundleUrl(url) && !(await this.cacheMatchesServer(url, key))) return null;
         return this.openSyncSourceByKey(key);
     }
 

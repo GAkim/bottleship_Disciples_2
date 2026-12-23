@@ -17,6 +17,11 @@ import { WGB_CACHE_DIR } from "./wgb-cache-identity";
 // @transient(constant route table)
 const LOCAL_DISK_ROUTES = new Set(["/__wgb/", "/__wgb", "/wgb"]);
 
+/** The library and import wizard use this virtual path to address a file in OPFS. */
+export function isImportedBundleUrl(url: string): boolean {
+    return url.startsWith("/apps/byo/");
+}
+
 /** True for a dev URL that streams a bundle from the host's own disk (`…/wgb?path=` / `/__wgb/?path=`). */
 export function isLocalDiskBundleUrl(url: string): boolean {
     let parsed: URL;
@@ -32,6 +37,15 @@ export function shouldPersistBundleUrl(url: string): boolean {
 
 const STREAM_SIDECARS = [".sparse", ".bitmap", ".part"];
 const VERSION_SUFFIX = ".version.json";
+
+/** A previous failed launch may have cached the SPA under this key. Once an
+ * import commits, clear its download marker so "Clear bundle cache" keeps it. */
+export async function clearDownloadMarker(dir: FileSystemDirectoryHandle, key: string): Promise<void> {
+    try { await dir.removeEntry(key + VERSION_SUFFIX); }
+    catch (error) {
+        if ((error as DOMException).name !== "NotFoundError") throw error;
+    }
+}
 
 /**
  * The wgb-cache entries that are copies of URL bundles: every streaming sidecar (sparse

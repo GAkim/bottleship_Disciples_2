@@ -6,7 +6,7 @@ import { CachedSource, computeAdaptiveMaxBytes } from "./cached-source";
 import { SabIoSource } from "./sab-io-source";
 import { Logger, LogCategory } from "../../core/logger";
 import { WgbCache } from "./wgb-cache";
-import { shouldPersistBundleUrl } from "./wgb-cache-policy";
+import { isImportedBundleUrl, shouldPersistBundleUrl } from "./wgb-cache-policy";
 
 /**
  * Wrap a source in an LRU block-cache where that makes the guest's SYNCHRONOUS
@@ -339,6 +339,16 @@ export class WgbLoader {
         // Fastest path: a cached bundle read SYNCHRONOUSLY off disk (no RAM copy).
         const syncSource = await WgbCache.openSyncSourceForUrl(url);
         if (syncSource) return this.fromSource(syncSource);
+
+        // A virtual library URL has no HTTP fallback. Read slices of the OPFS file
+        // if the browser cannot provide a sync handle for this launch.
+        if (isImportedBundleUrl(url)) {
+            const file = await WgbCache.getBlob(url);
+            if (!file) {
+                throw new Error(`Could not open ${WgbCache.keyForUrl(url)} in browser storage. Close other tabs running this game or import the WGB again.`);
+            }
+            return this.fromSource(new BlobSource(file));
+        }
 
         // Fallback: cached but no sync-access handle → in-memory buffer.
         const cached = await WgbCache.get(url);
