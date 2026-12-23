@@ -427,9 +427,9 @@ export function createSystemExports(): Record<string, ThunkImplementation> {
     // @participant(user32-system)
     let mouseButtonsSwapped = false;
     // @participant(user32-system)
-    const registeredClipboardFormats = new Map<string, number>();
+    const userAtoms = new Map<string, number>();
     // @participant(user32-system)
-    let nextRegisteredClipboardFormat = 0xC000;
+    let nextUserAtom = 0xC000;
     if (savestatesEnabled()) savestateParticipants.add({
         id: 'user32-system', version: 1, order: 43,
         schema: stateKeys<User32SystemState>({
@@ -440,8 +440,9 @@ export function createSystemExports(): Record<string, ThunkImplementation> {
         capture: () => {
             const state: User32SystemState = {
                 mouseButtonsSwapped,
-                registeredClipboardFormats: [...registeredClipboardFormats],
-                nextRegisteredClipboardFormat,
+                // Keep the existing save keys for the shared USER atom table.
+                registeredClipboardFormats: [...userAtoms],
+                nextRegisteredClipboardFormat: nextUserAtom,
                 nextInputDesktop,
                 openInputDesktops: [...openInputDesktops],
                 nextIconHandle,
@@ -454,9 +455,9 @@ export function createSystemExports(): Record<string, ThunkImplementation> {
         restore: (saved) => {
             const s = saved as unknown as User32SystemState;
             mouseButtonsSwapped = s.mouseButtonsSwapped;
-            registeredClipboardFormats.clear();
-            for (const [name, id] of s.registeredClipboardFormats) registeredClipboardFormats.set(name, id);
-            nextRegisteredClipboardFormat = s.nextRegisteredClipboardFormat;
+            userAtoms.clear();
+            for (const [name, id] of s.registeredClipboardFormats) userAtoms.set(name, id);
+            nextUserAtom = s.nextRegisteredClipboardFormat;
             nextInputDesktop = s.nextInputDesktop;
             openInputDesktops.clear();
             for (const h of s.openInputDesktops) openInputDesktops.add(h);
@@ -2498,26 +2499,28 @@ export function createSystemExports(): Record<string, ThunkImplementation> {
         return count;
     };
 
-    const registerClipboardFormatByName = (formatName: string): number => {
-        const normalized = formatName.trim().toLowerCase();
+    // Both RegisterWindowMessage and RegisterClipboardFormat intern the full name.
+    // https://learn.microsoft.com/en-us/windows/win32/dataxchg/about-atom-tables#user-atom-table
+    const registerUserAtom = (name: string): number => {
+        const normalized = name.toLowerCase();
         if (!normalized) {
             System.getInstance().scheduler.setLastError(87); // ERROR_INVALID_PARAMETER
             return 0;
         }
 
-        const existing = registeredClipboardFormats.get(normalized);
+        const existing = userAtoms.get(normalized);
         if (existing) {
             System.getInstance().scheduler.setLastError(0);
             return existing >>> 0;
         }
 
-        if (nextRegisteredClipboardFormat > 0xFFFF) {
+        if (nextUserAtom > 0xFFFF) {
             System.getInstance().scheduler.setLastError(8); // ERROR_NOT_ENOUGH_MEMORY
             return 0;
         }
 
-        const id = nextRegisteredClipboardFormat++ >>> 0;
-        registeredClipboardFormats.set(normalized, id);
+        const id = nextUserAtom++;
+        userAtoms.set(normalized, id);
         System.getInstance().scheduler.setLastError(0);
         return id;
     };
@@ -2525,7 +2528,7 @@ export function createSystemExports(): Record<string, ThunkImplementation> {
     exports['RegisterClipboardFormatA'] = (ctx, mem, args) => {
         const lpszFormat = args[0] >>> 0;
         const formatName = lpszFormat ? Marshaler.readString(mem, lpszFormat) : '';
-        const id = registerClipboardFormatByName(formatName);
+        const id = registerUserAtom(formatName);
         Logger.verbose(LogCategory.USER32, `RegisterClipboardFormatA("${formatName}") -> 0x${id.toString(16)}`);
         return id;
     };
@@ -2533,7 +2536,7 @@ export function createSystemExports(): Record<string, ThunkImplementation> {
     exports['RegisterClipboardFormatW'] = (ctx, mem, args) => {
         const lpszFormat = args[0] >>> 0;
         const formatName = lpszFormat ? Marshaler.readWideString(mem, lpszFormat) : '';
-        const id = registerClipboardFormatByName(formatName);
+        const id = registerUserAtom(formatName);
         Logger.verbose(LogCategory.USER32, `RegisterClipboardFormatW("${formatName}") -> 0x${id.toString(16)}`);
         return id;
     };
@@ -2948,18 +2951,17 @@ export function createSystemExports(): Record<string, ThunkImplementation> {
     exports['RegisterWindowMessageA'] = (ctx, mem, args) => {
         const lpString = args[0];
         const msgName = lpString ? Marshaler.readString(mem, lpString) : '';
-        Logger.verbose(LogCategory.USER32, `RegisterWindowMessageA("${msgName}")`);
-        // Return a unique message ID (0xC000-0xFFFF range for registered messages)
-        const hash = msgName.length > 0 ? (msgName.charCodeAt(0) % 0x4000) : 0;
-        return 0xC000 + hash;
+        const id = registerUserAtom(msgName);
+        Logger.verbose(LogCategory.USER32, `RegisterWindowMessageA("${msgName}") -> 0x${id.toString(16)}`);
+        return id;
     };
 
     exports['RegisterWindowMessageW'] = (ctx, mem, args) => {
         const lpString = args[0];
         const msgName = lpString ? Marshaler.readWideString(mem, lpString) : '';
-        Logger.verbose(LogCategory.USER32, `RegisterWindowMessageW("${msgName}")`);
-        const hash = msgName.length > 0 ? (msgName.charCodeAt(0) % 0x4000) : 0;
-        return 0xC000 + hash;
+        const id = registerUserAtom(msgName);
+        Logger.verbose(LogCategory.USER32, `RegisterWindowMessageW("${msgName}") -> 0x${id.toString(16)}`);
+        return id;
     };
 
     exports['CharNextA'] = (_ctx, _mem, args) => {

@@ -226,6 +226,29 @@ describe("user32 export factories", () => {
         expect(savestateParticipants.all().map(p => p.id)).toEqual(before);
     });
 
+    test("registered messages with the same prefix stay distinct across A/W calls and restore", () => {
+        flag.__savestates = true;
+        const api = createSystemExports();
+        const ctx = {} as never, mem = new Uint8Array(0x1000);
+        const enc = new TextEncoder();
+        enc.encodeInto("TEST_COMMAND\0", mem.subarray(0x100));
+        enc.encodeInto("TEST_BUTTON\0", mem.subarray(0x200));
+        new Uint16Array(mem.buffer, 0x300).set(Array.from("test_button\0", c => c.charCodeAt(0)));
+        const command = api.RegisterWindowMessageA!(ctx, mem, [0x100]);
+        const button = api.RegisterWindowMessageA!(ctx, mem, [0x200]);
+        expect(command).toBeGreaterThanOrEqual(0xc000);
+        expect(button).not.toBe(command);
+        expect(api.RegisterWindowMessageW!(ctx, mem, [0x300])).toBe(button);
+        expect(api.RegisterClipboardFormatA!(ctx, mem, [0x200])).toBe(button);
+        expect(api.RegisterWindowMessageW!(ctx, mem, [0])).toBe(0);
+
+        const saved = participant("user32-system").capture(newCaptureRun());
+        const fresh = createSystemExports();
+        participant("user32-system").restore(structuredClone(saved), { object: () => null });
+        expect(fresh.RegisterWindowMessageW!(ctx, mem, [0x300])).toBe(button);
+        expect(fresh.RegisterWindowMessageA!(ctx, mem, [0x100])).toBe(command);
+    });
+
     test("USER timers keep their ids, epochs and wheel ids through a fresh factory", () => {
         flag.__savestates = true;
         clearTimerHandler(TimerKind.USER32_TIMER);
